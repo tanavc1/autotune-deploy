@@ -1,0 +1,63 @@
+# autotune-deploy — production Docker Compose
+#
+# Usage:
+#   ./start.sh                  # first run (generates .env, pulls images, starts)
+#   docker compose up -d        # subsequent starts
+#   ./update.sh                 # pull new image with automatic rollback
+#   ./backup.sh                 # back up SQLite DB
+#   ./healthcheck.sh            # verify all services are healthy
+#
+# Architecture:
+#   ollama   — LLM runtime, internal only (no host port binding)
+#   autotune — OpenAI-compatible gateway, exposed on port 8765
+#
+# All prompts, completions, logs, and models stay local.
+# No cloud dependency required.
+
+services:
+
+  ollama:
+    image: ollama/ollama:latest
+    # No ports — Ollama is internal only. Clients connect via autotune on 8765.
+    # This prevents bypassing autotune's auth and logging.
+    networks: [autotune-net]
+    volumes:
+      - ollama_models:/root/.ollama
+    environment:
+      OLLAMA_HOST: "0.0.0.0"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:11434/api/tags"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  autotune:
+    image: tanavc1/llm-autotune:latest
+    ports:
+      - "${AUTOTUNE_PORT:-8765}:8765"
+    networks: [autotune-net]
+    volumes:
+      - autotune_data:/data
+    env_file: .env
+    environment:
+      XDG_DATA_HOME: /data
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8765/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+networks:
+  autotune-net:
+    driver: bridge
+
+volumes:
+  ollama_models:   # LLM weights — persists across restarts and updates
+  autotune_data:   # SQLite DB (API keys, usage logs, run metrics)
